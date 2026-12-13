@@ -613,7 +613,7 @@
       </div>
 
       <div class="roof-svg-wrap">
-        <svg id="roofMapSvg" viewBox="0 0 500 390" xmlns="http://www.w3.org/2000/svg"></svg>
+        <svg id="roofMapSvg" viewBox="0 0 340 176" xmlns="http://www.w3.org/2000/svg"></svg>
       </div>
 
       <div class="roof-legend">
@@ -957,20 +957,20 @@
       // Default order: top-left = 0, left-to-right across Row 1 (0-8), Row 2 (9-17), Row 3 (18-22)
       const DEFAULT_PANEL_MAP = Array.from({ length: 23 }, (_, i) => i);
 
-      // Exact geometry aligned flush (x = 34 to 346, width = 312)
+      // Exact geometry aligned flush (x = 14 to 326, width = 312)
       function buildRoofSlots() {
         const slots = [];
         // Row 1: 9 portrait panels (32x54, 3px gap)
         for (let c = 0; c < 9; c++) {
-          slots.push({ slot: c, row: 1, col: c + 1, x: 34 + c * 35, y: 210, w: 32, h: 54, orient: 'P' });
+          slots.push({ slot: c, row: 1, col: c + 1, x: 14 + c * 35, y: 14, w: 32, h: 54, orient: 'P' });
         }
         // Row 2: 9 portrait panels (32x54, 3px gap)
         for (let c = 0; c < 9; c++) {
-          slots.push({ slot: 9 + c, row: 2, col: c + 1, x: 34 + c * 35, y: 267, w: 32, h: 54, orient: 'P' });
+          slots.push({ slot: 9 + c, row: 2, col: c + 1, x: 14 + c * 35, y: 71, w: 32, h: 54, orient: 'P' });
         }
         // Row 3: 5 landscape panels (60x34, 3px gap)
         for (let c = 0; c < 5; c++) {
-          slots.push({ slot: 18 + c, row: 3, col: c + 1, x: 34 + c * 63, y: 324, w: 60, h: 34, orient: 'L' });
+          slots.push({ slot: 18 + c, row: 3, col: c + 1, x: 14 + c * 63, y: 128, w: 60, h: 34, orient: 'L' });
         }
         return slots;
       }
@@ -1056,19 +1056,9 @@
           ? `Min ${minObserved}W • Max ${maxObserved}W`
           : '';
 
-        // House roof silhouette matching your schematic
+        // Main panel array roof region only
         let svgMarkup = `
-          <!-- Upper-left roof bump-out -->
-          <rect x="20" y="14" width="126" height="66" fill="#64748b" opacity="0.42" rx="2"/>
-          <line x1="83" y1="14" x2="83" y2="80" stroke="#94a3b8" stroke-width="1" opacity="0.45"/>
-
-          <!-- Right roof wing -->
-          <rect x="360" y="66" width="120" height="134" fill="#475569" opacity="0.52" rx="2"/>
-          <rect x="360" y="200" width="120" height="168" fill="#cbd5e1" opacity="0.18" rx="2"/>
-
-          <!-- Main left roof plane (north half + south array half) -->
-          <rect x="20" y="78" width="340" height="122" fill="#64748b" opacity="0.55" rx="2"/>
-          <rect x="20" y="200" width="340" height="174" fill="#e2e8f0" opacity="0.14" stroke="#64748b" stroke-width="1" rx="2"/>
+          <rect x="4" y="4" width="332" height="168" fill="#e2e8f0" opacity="0.14" stroke="#64748b" stroke-width="1" rx="4"/>
         `;
 
         ROOF_SLOTS.forEach(s => {
