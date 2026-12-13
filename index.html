@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>PVS6 Solar Monitor v5.3</title>
+  <title>PVS6 Solar Monitor v6.0</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
     :root {
@@ -67,6 +67,18 @@
       border-radius: 50%;
       background-color: var(--net-green);
       box-shadow: 0 0 8px var(--net-green);
+      transition: background-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .status-dot.syncing {
+      background-color: var(--solar-gold) !important;
+      box-shadow: 0 0 8px var(--solar-gold);
+      animation: pulseDot 1s ease-in-out infinite;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
     }
 
     .header-actions {
@@ -83,6 +95,11 @@
       font-size: 0.8rem;
       font-weight: 600;
       cursor: pointer;
+    }
+
+    .refresh-btn.syncing {
+      color: var(--solar-gold);
+      border-color: rgba(245, 158, 11, 0.45);
     }
 
     #error-banner {
@@ -106,7 +123,8 @@
 
     .mode-tabs {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
       background: var(--bg-card);
       border-radius: 10px;
       padding: 4px;
@@ -499,11 +517,11 @@
     <div class="app-title">
       <span class="status-dot" id="status-dot"></span>
       <span>PVS6 Monitor</span>
-      <span class="ver-badge">v5.3</span>
+      <span class="ver-badge">v6.0</span>
     </div>
     <div class="header-actions">
       <button class="refresh-btn" onclick="configureAppSecret()">🔑 Key</button>
-      <button class="refresh-btn" onclick="fetchSolarData()">Refresh</button>
+      <button class="refresh-btn" id="refresh-btn" onclick="fetchSolarData({ forceRefresh: true })">Refresh</button>
     </div>
   </header>
 
@@ -511,9 +529,11 @@
 
   <section class="controls-container">
     <div class="mode-tabs">
-      <button class="mode-btn active" data-mode="day" onclick="setMode('day')">Day</button>
-      <button class="mode-btn" data-mode="week" onclick="setMode('week')">Week</button>
-      <button class="mode-btn" data-mode="month" onclick="setMode('month')">Month</button>
+      <button class="mode-btn active" data-mode="day" onclick="setMode('day')">D</button>
+      <button class="mode-btn" data-mode="week" onclick="setMode('week')">W</button>
+      <button class="mode-btn" data-mode="month" onclick="setMode('month')">M</button>
+      <button class="mode-btn" data-mode="3m" onclick="setMode('3m')">3M</button>
+      <button class="mode-btn" data-mode="year" onclick="setMode('year')">Y</button>
     </div>
 
     <div class="scanner-bar">
@@ -632,16 +652,88 @@
   <script>
     const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxJrlCZdRJVQqRVxq1yOJ5U6mQLz32M4HT3Ci8HoaSKrM5cCaYzrEv6a5MEwggWd1Ap/exec';
     const SECRET_STORAGE_KEY = 'pvs6_pwa_app_secret';
+    const CACHE_STORAGE_PREFIX = 'pvs6_cache_v1_';
+    const CACHE_INDEX_KEY = 'pvs6_cache_v1_index';
+    const CACHE_MAX_ITEMS = 12;
+    const CLIENT_TTL_CURRENT_MS = 2 * 60 * 1000;      // 2 minutes for current windows
+    const CLIENT_TTL_HISTORY_MS = 6 * 60 * 60 * 1000; // 6 hours for historical windows
 
     let currentMode = 'day';
     let currentOffset = 0;
     let solarChartInstance = null;
     let latestApiPayload = null;
+    let activeRequestId = 0;
+    let activeFetchController = null;
+    const memoryCache = new Map();
 
     // Bulletproof number formatter: never throws on undefined/null/NaN
     function fmt(val, decimals = 2) {
       const n = Number(val);
       return Number.isFinite(n) ? n.toFixed(decimals) : (0).toFixed(decimals);
+    }
+
+    function getCacheKey(mode, offset) {
+      return `${mode}_${offset}`;
+    }
+
+    function readClientCache(mode, offset) {
+      const key = getCacheKey(mode, offset);
+      if (memoryCache.has(key)) {
+        return memoryCache.get(key);
+      }
+      try {
+        const raw = localStorage.getItem(CACHE_STORAGE_PREFIX + key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.data && typeof parsed.savedAt === 'number') {
+          memoryCache.set(key, parsed);
+          return parsed;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function writeClientCache(mode, offset, data) {
+      const key = getCacheKey(mode, offset);
+      const entry = { savedAt: Date.now(), data };
+      memoryCache.set(key, entry);
+      try {
+        localStorage.setItem(CACHE_STORAGE_PREFIX + key, JSON.stringify(entry));
+        let idx = [];
+        try {
+          idx = JSON.parse(localStorage.getItem(CACHE_INDEX_KEY) || '[]');
+          if (!Array.isArray(idx)) idx = [];
+        } catch (_) { idx = []; }
+        idx = idx.filter(k => k !== key);
+        idx.push(key);
+        while (idx.length > CACHE_MAX_ITEMS) {
+          const oldest = idx.shift();
+          localStorage.removeItem(CACHE_STORAGE_PREFIX + oldest);
+        }
+        localStorage.setItem(CACHE_INDEX_KEY, JSON.stringify(idx));
+      } catch (_) {}
+    }
+
+    function setSyncState(isSyncing) {
+      const dot = document.getElementById('status-dot');
+      const btn = document.getElementById('refresh-btn');
+      if (dot) dot.classList.toggle('syncing', isSyncing);
+      if (btn) {
+        btn.classList.toggle('syncing', isSyncing);
+        btn.textContent = isSyncing ? 'Syncing…' : 'Refresh';
+      }
+    }
+
+    function applySolarPayload(data) {
+      latestApiPayload = data;
+      if (data.periodLabel) {
+        document.getElementById('period-label').textContent = data.periodLabel;
+      }
+      updateKPIs(data);
+      renderChart(data);
+      if (document.getElementById('roofModalBackdrop').classList.contains('open')) {
+        window.refreshRoofMapFromApi(data);
+      }
     }
 
     // Automatically unregister any old Service Workers caching yesterday's index.html
@@ -668,7 +760,7 @@
 
     function configureAppSecret() {
       const updated = getAppSecret(true);
-      if (updated) fetchSolarData();
+      if (updated) fetchSolarData({ forceRefresh: true });
     }
 
     function setMode(newMode) {
@@ -716,18 +808,38 @@
         const m = new Date(now.getFullYear(), now.getMonth() + offset, 1);
         return m.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
       }
+      if (mode === '3m') {
+        const endM = new Date(now.getFullYear(), now.getMonth() + (offset * 3), 1);
+        const startM = new Date(endM.getFullYear(), endM.getMonth() - 2, 1);
+        const sFmt = startM.toLocaleDateString('en-US', { month: 'short' });
+        const eFmt = endM.toLocaleDateString('en-US', { month: 'short' });
+        if (startM.getFullYear() === endM.getFullYear()) {
+          return `${sFmt} – ${eFmt} ${endM.getFullYear()}`;
+        }
+        return `${sFmt} ${startM.getFullYear()} – ${eFmt} ${endM.getFullYear()}`;
+      }
+      if (mode === 'year') {
+        return String(now.getFullYear() + offset);
+      }
       return '';
     }
 
     function updateScannerUI() {
       document.getElementById('period-label').textContent = getLocalWindowLabel(currentMode, currentOffset);
       document.getElementById('btn-forward').disabled = (currentOffset >= 0);
-      document.getElementById('chart-title').textContent = (currentMode === 'day')
-        ? '15-Min Avg Power (kW) — Midnight to Now'
-        : 'Daily Energy Totals (kWh)';
+      if (currentMode === 'day') {
+        document.getElementById('chart-title').textContent = '15-Min Avg Power (kW) — Midnight to Now';
+      } else if (currentMode === 'year') {
+        document.getElementById('chart-title').textContent = 'Monthly Energy Totals (kWh)';
+      } else {
+        document.getElementById('chart-title').textContent = 'Daily Energy Totals (kWh)';
+      }
     }
 
-    async function fetchSolarData() {
+    async function fetchSolarData(opts = {}) {
+      const forceRefresh = !!opts.forceRefresh;
+      const bypassFreshness = !!opts.bypassFreshness;
+
       const errBanner = document.getElementById('error-banner');
       errBanner.style.display = 'none';
 
@@ -737,20 +849,57 @@
         return;
       }
 
+      const mode = currentMode;
+      const offset = currentOffset;
+      const cached = readClientCache(mode, offset);
+      const ttl = (offset === 0) ? CLIENT_TTL_CURRENT_MS : CLIENT_TTL_HISTORY_MS;
+      const sameLocalDay = !!(cached && new Date(cached.savedAt).toDateString() === new Date().toDateString());
+      const isFresh = !!(cached && (Date.now() - cached.savedAt) < ttl && (offset < 0 || sameLocalDay));
+
+      // 1. Instant render from cache (stale-while-revalidate)
+      if (cached) {
+        applySolarPayload(cached.data);
+        document.getElementById('status-dot').style.backgroundColor = '#10b981';
+        if (!forceRefresh && !bypassFreshness && isFresh) {
+          activeRequestId++;
+          if (activeFetchController) {
+            activeFetchController.abort();
+            activeFetchController = null;
+          }
+          setSyncState(false);
+          document.getElementById('loading-overlay').classList.remove('visible');
+          return;
+        }
+      }
+
+      // Cancel any previous in-flight request when switching tabs/windows
+      if (activeFetchController) {
+        activeFetchController.abort();
+      }
+      activeFetchController = new AbortController();
+      const reqId = ++activeRequestId;
+
       const overlay = document.getElementById('loading-overlay');
-      overlay.classList.add('visible');
+      if (!cached) {
+        overlay.classList.add('visible');
+      }
+      setSyncState(true);
 
       try {
-        const legacyRange = currentMode === 'day' ? '24H' : (currentMode === 'week' ? '7D' : '30D');
-        const url = `${APPS_SCRIPT_URL}?mode=${currentMode}&offset=${currentOffset}&range=${legacyRange}&key=${encodeURIComponent(secretKey)}&secret=${encodeURIComponent(secretKey)}&_t=${Date.now()}`;
+        const legacyRangeMap = { day: '24H', week: '7D', month: '30D', '3m': '90D', year: '1Y' };
+        const legacyRange = legacyRangeMap[mode] || '30D';
+        const nocacheParam = forceRefresh ? '&nocache=1' : '';
+        const url = `${APPS_SCRIPT_URL}?mode=${mode}&offset=${offset}&range=${legacyRange}${nocacheParam}&key=${encodeURIComponent(secretKey)}&secret=${encodeURIComponent(secretKey)}&_t=${Date.now()}`;
 
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: activeFetchController.signal });
         const data = await response.json();
+
+        if (reqId !== activeRequestId) return;
 
         if (data.status === 'unauthorized' || data.error === 'Unauthorized' || data.error === 'Invalid secret') {
           document.getElementById('status-dot').style.backgroundColor = '#ef4444';
           const retryKey = getAppSecret(true);
-          if (retryKey) fetchSolarData();
+          if (retryKey) fetchSolarData({ forceRefresh: true });
           return;
         }
 
@@ -758,27 +907,22 @@
           throw new Error(data.message || data.error);
         }
 
-        latestApiPayload = data;
-
-        if (data.periodLabel) {
-          document.getElementById('period-label').textContent = data.periodLabel;
-        }
-
-        updateKPIs(data);
-        renderChart(data);
-
-        if (document.getElementById('roofModalBackdrop').classList.contains('open')) {
-          window.refreshRoofMapFromApi(data);
-        }
-
+        writeClientCache(mode, offset, data);
+        applySolarPayload(data);
         document.getElementById('status-dot').style.backgroundColor = '#10b981';
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (reqId !== activeRequestId) return;
         console.error('Error fetching solar data:', err);
         errBanner.textContent = 'Backend Warning: ' + err.message;
         errBanner.style.display = 'block';
         document.getElementById('status-dot').style.backgroundColor = '#ef4444';
       } finally {
-        overlay.classList.remove('visible');
+        if (reqId === activeRequestId) {
+          overlay.classList.remove('visible');
+          setSyncState(false);
+          activeFetchController = null;
+        }
       }
     }
 
@@ -852,7 +996,9 @@
       document.getElementById('ft-month').textContent = `${fmt(monthSolar, 2)} kWh`;
 
       const seriesArr = Array.isArray(data.series) ? data.series : (Array.isArray(data.history) ? data.history : (Array.isArray(data.data) ? data.data : []));
-      document.getElementById('chart-points').textContent = `${seriesArr.length} intervals`;
+      const activeMode = data.mode || currentMode;
+      const pointUnit = activeMode === 'day' ? 'intervals' : (activeMode === 'year' ? 'months' : 'days');
+      document.getElementById('chart-points').textContent = `${seriesArr.length} ${pointUnit}`;
     }
 
     function renderChart(data) {
@@ -862,8 +1008,10 @@
       const solarVals = series.map(pt => Number(pt.solar ?? pt.solarProduction ?? 0) || 0);
       const homeVals  = series.map(pt => Number(pt.home  ?? pt.homeUsage       ?? 0) || 0);
 
-      const isDayMode = (data.mode || currentMode) === 'day';
+      const activeMode = data.mode || currentMode;
+      const isDayMode = activeMode === 'day';
       const chartType = isDayMode ? 'line' : 'bar';
+      const barRadius = isDayMode ? 0 : (activeMode === '3m' ? 2 : 4);
       const unit = data.unit || (isDayMode ? 'kW' : 'kWh');
 
       if (solarChartInstance) {
@@ -881,7 +1029,7 @@
               borderColor: '#f59e0b',
               backgroundColor: isDayMode ? 'rgba(245, 158, 11, 0.18)' : 'rgba(245, 158, 11, 0.85)',
               borderWidth: isDayMode ? 2 : 0,
-              borderRadius: isDayMode ? 0 : 4,
+              borderRadius: barRadius,
               fill: isDayMode,
               tension: 0.25,
               pointRadius: 0,
@@ -893,7 +1041,7 @@
               borderColor: '#38bdf8',
               backgroundColor: isDayMode ? 'rgba(56, 189, 248, 0.10)' : 'rgba(56, 189, 248, 0.75)',
               borderWidth: isDayMode ? 1.8 : 0,
-              borderRadius: isDayMode ? 0 : 4,
+              borderRadius: barRadius,
               fill: isDayMode,
               tension: 0.25,
               pointRadius: 0,
@@ -929,7 +1077,7 @@
                 color: '#9aa0a6',
                 maxRotation: 0,
                 autoSkip: true,
-                maxTicksLimit: isDayMode ? 8 : 10,
+                maxTicksLimit: isDayMode ? 8 : (activeMode === 'year' ? 12 : (activeMode === '3m' ? 6 : 10)),
                 font: { size: 10 }
               }
             },
@@ -1220,10 +1368,18 @@
 
     window.addEventListener('DOMContentLoaded', () => {
       updateScannerUI();
-      fetchSolarData();
+      fetchSolarData({ bypassFreshness: true });
       setInterval(() => {
-        if (currentOffset === 0) fetchSolarData();
+        if (currentOffset === 0 && !document.hidden) {
+          fetchSolarData({ bypassFreshness: true });
+        }
       }, 300000);
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && currentOffset === 0) {
+        fetchSolarData();
+      }
     });
   </script>
 </body>
